@@ -59,7 +59,7 @@ VALID_DATE_FORMATS: tuple[str, ...] = (
 
 APP_NAME_EN = "SDOffload"
 APP_SLUG = "sd-offload"
-APP_VERSION = "v1.5.1"
+APP_VERSION = "v1.5.2"
 GITHUB_REPO = "Period2331/sd-offload"
 
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"

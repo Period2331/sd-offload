@@ -8,8 +8,8 @@
 
 ## 立即下載
 
-- **Windows**：[SDOffload-v1.5.1-windows-x64.exe](https://github.com/Period2331/sd-offload/releases/download/v1.5.1/SDOffload-v1.5.1-windows-x64.exe)
-- **macOS**：[SDOffload-v1.5.1-macos.zip](https://github.com/Period2331/sd-offload/releases/download/v1.5.1/SDOffload-v1.5.1-macos.zip)
+- **Windows**：[SDOffload-v1.5.2-windows-x64.exe](https://github.com/Period2331/sd-offload/releases/download/v1.5.2/SDOffload-v1.5.2-windows-x64.exe)
+- **macOS**：[SDOffload-v1.5.2-macos.zip](https://github.com/Period2331/sd-offload/releases/download/v1.5.2/SDOffload-v1.5.2-macos.zip)
 
 > **macOS 首次開啟方式**（未經 Apple Developer 簽章，新版 macOS 已取消右鍵「打開」）：
 > 1. **系統設定（不需用終端機）**：解壓後將 `SDOffload.app` 拖進「應用程式」→ 雙擊一次（跳出安全警告點「**完成**」，不要移到垃圾桶）→ 開啟 **系統設定 → 隱私權與安全性**，往下捲動點選 **「強制打開」** 並輸入密碼即可。

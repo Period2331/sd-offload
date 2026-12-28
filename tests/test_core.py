@@ -862,6 +862,7 @@ class TestUpdater(unittest.TestCase):
         from unittest import mock
 
         from updater import (
+            WINDOWS_UPDATER_CREATION_FLAGS,
             _clean_subprocess_env,
             build_macos_updater_script,
             build_windows_updater_script,
@@ -904,6 +905,10 @@ class TestUpdater(unittest.TestCase):
             Path("/Applications/SDOffload.app"),
         )
 
+        # Must use CREATE_NO_WINDOW and must NOT combine with DETACHED_PROCESS (Win11 Terminal popup/hang bug)
+        self.assertTrue(WINDOWS_UPDATER_CREATION_FLAGS & 0x08000000)
+        self.assertFalse(WINDOWS_UPDATER_CREATION_FLAGS & 0x00000008)
+
         win_script = build_windows_updater_script(
             pid=1234,
             downloaded_exe=Path(r"C:\Temp\new.exe"),
@@ -914,19 +919,22 @@ class TestUpdater(unittest.TestCase):
             create_shortcut=True,
             auto_relaunch=True,
         )
-        self.assertIn("1234", win_script)
-        self.assertIn("PPID=999", win_script)
-        self.assertIn("tasklist", win_script)
-        self.assertIn("ping -n 2 127.0.0.1 >nul", win_script)
+        self.assertIn("$TargetPid = 1234", win_script)
+        self.assertIn("$ParentPid = 999", win_script)
+        self.assertIn("Get-Process -Id", win_script)
+        self.assertIn("Start-Sleep -Milliseconds", win_script)
+        self.assertNotIn("tasklist", win_script)
+        self.assertNotIn("find ", win_script)
         self.assertNotIn("timeout /t", win_script)
-        self.assertIn('copy /y "%SRC%" "%FINAL_EXE%"', win_script)
+        self.assertNotIn("ping -n", win_script)
+        self.assertIn("[System.IO.File]::Copy", win_script)
         self.assertIn(".old", win_script)
-        self.assertIn(":del_loop", win_script)
         self.assertIn("WScript.Shell", win_script)
         self.assertIn("GetFolderPath('Programs')", win_script)
         self.assertIn("GetFolderPath('Desktop')", win_script)
         self.assertIn("SDOffload.exe", win_script)
-        self.assertIn('start "" /D "%FINAL_DIR%" "%FINAL_EXE%" --restarted', win_script)
+        self.assertIn("Start-Process -FilePath $FinalExe -ArgumentList '--restarted'", win_script)
+        self.assertIn("Remove-Item -LiteralPath $PSCommandPath", win_script)
 
         win_no_sc = build_windows_updater_script(
             pid=1234,
@@ -940,7 +948,7 @@ class TestUpdater(unittest.TestCase):
         # Start Menu shortcut is always registered; Desktop shortcut is omitted when create_shortcut=False
         self.assertIn("GetFolderPath('Programs')", win_no_sc)
         self.assertNotIn("GetFolderPath('Desktop')", win_no_sc)
-        self.assertNotIn('start ""', win_no_sc)
+        self.assertNotIn("Start-Process", win_no_sc)
 
         mac_script = build_macos_updater_script(
             pid=5678,
@@ -986,6 +994,87 @@ class TestUpdater(unittest.TestCase):
         found = find_macos_app_bundle(Path("/Applications/SDOffload.app/Contents/MacOS/SDOffload"))
         self.assertIsNotNone(found)
         self.assertEqual(found.name, "SDOffload.app")
+
+    def test_windows_updater_real_execution_e2e(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows-only E2E test")
+        import subprocess
+
+        from updater import (
+            WINDOWS_UPDATER_CREATION_FLAGS,
+            _clean_subprocess_env,
+            build_windows_updater_script,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_dir = root / "OneDrive測試" / "文件" / "SDcard"
+            dl_dir = root / "sd-offload_update_dl"
+            install_dir = root / "install" / "SDOffload"
+            prog_dir = root / "Programs"
+            desk_dir = root / "Desktop"
+            old_dir.mkdir(parents=True)
+            dl_dir.mkdir(parents=True)
+            prog_dir.mkdir(parents=True)
+            desk_dir.mkdir(parents=True)
+
+            old_exe = old_dir / "SDCardOrganizer-v1.5.0-windows-x64.exe"
+            old_exe.write_bytes(b"MZ_OLD_150")
+            new_exe = dl_dir / "SDOffload-v1.5.2-windows-x64.exe"
+            new_exe.write_bytes(b"MZ_NEW_152_PAYLOAD")
+            final_exe = install_dir / "SDOffload.exe"
+
+            dummy = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(0.6)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            script_path = root / "sd-offload_update_e2e.ps1"
+            script_text = build_windows_updater_script(
+                pid=dummy.pid,
+                downloaded_exe=new_exe,
+                target_exe=old_exe,
+                temp_dir=dl_dir,
+                final_exe=final_exe,
+                create_shortcut=True,
+                auto_relaunch=False,
+                programs_dir=prog_dir,
+                desktop_dir=desk_dir,
+            )
+            script_path.write_text(script_text, encoding="utf-8-sig")
+
+            updater_proc = subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=WINDOWS_UPDATER_CREATION_FLAGS,
+                close_fds=True,
+                env=_clean_subprocess_env(),
+            )
+            dummy.wait(timeout=10)
+            updater_rc = updater_proc.wait(timeout=25)
+            self.assertEqual(updater_rc, 0)
+
+            self.assertTrue(final_exe.exists())
+            self.assertEqual(final_exe.read_bytes(), b"MZ_NEW_152_PAYLOAD")
+            self.assertFalse(old_exe.exists())
+            self.assertFalse(old_exe.with_name(old_exe.name + ".old").exists())
+            self.assertFalse(dl_dir.exists())
+            self.assertFalse(script_path.exists())
+            self.assertTrue((prog_dir / "SD 卡自動分類小工具.lnk").exists())
+            self.assertTrue((desk_dir / "SD 卡自動分類小工具.lnk").exists())
 
     def test_cleanup_old_update_files_and_desktop_shortcut(self) -> None:
         from config import create_desktop_shortcut, create_start_menu_shortcut, get_desktop_dir

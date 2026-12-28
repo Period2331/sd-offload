@@ -1,5 +1,12 @@
 # 更新紀錄（Changelog）
 
+## [v1.5.2] - 2026-12-29
+
+### 修正
+- **修正 Windows 11 自動更新彈出 `find` 終端機視窗並卡死的問題**：移除與 `CREATE_NO_WINDOW` 衝突的 `DETACHED_PROCESS` 旗標並將子程序標準輸出入導向 `DEVNULL`，Windows 原地更新改以隱藏式純 PowerShell 腳本（`.ps1`、`UTF-8 BOM`）執行，使用原生 `Get-Process` 與 `Start-Sleep` 取代 `tasklist | find` 管線，徹底解決 Windows Terminal 彈窗卡住與中文／OneDrive 路徑相容問題。
+
+---
+
 ## [v1.5.1] - 2026-12-29
 
 ### 變更

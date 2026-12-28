@@ -21,6 +21,9 @@ from config import APP_VERSION, GITHUB_REPO, get_windows_install_dir
 _CHUNK_SIZE = 64 * 1024  # 64 KB
 _LEADING_INT_RE = re.compile(r"(\d+)")
 _CACHED_SSL_CONTEXT: ssl.SSLContext | None = None
+# CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP (never combine CREATE_NO_WINDOW with DETACHED_PROCESS:
+# that conflict causes Windows 11 Terminal popups and hanging stdin pipes on child processes).
+WINDOWS_UPDATER_CREATION_FLAGS = 0x08000000 | 0x00000200
 
 
 def _create_ssl_context() -> ssl.SSLContext:
@@ -389,6 +392,11 @@ def _clean_subprocess_env() -> dict[str, str]:
     }
 
 
+def _ps_quote(value: str) -> str:
+    """Quote a literal string safely for PowerShell single-quoted literals."""
+    return "'" + value.replace("'", "''") + "'"
+
+
 def build_windows_updater_script(
     pid: int,
     downloaded_exe: Path,
@@ -398,133 +406,153 @@ def build_windows_updater_script(
     parent_pid: int | None = None,
     create_shortcut: bool = True,
     auto_relaunch: bool = True,
+    programs_dir: Path | None = None,
+    desktop_dir: Path | None = None,
 ) -> str:
-    """Generate a safe Windows batch script that swaps .exe, creates shortcut, deletes old files, and relaunches."""
+    """Generate a self-contained PowerShell script that swaps .exe, updates shortcuts, deletes old files, and relaunches."""
     dst_final = final_exe if final_exe is not None else resolve_windows_final_exe(target_exe)
-    src = str(downloaded_exe)
     old_exe = str(target_exe)
     final_str = str(dst_final)
-    final_dir = str(dst_final.parent)
-    bak = f"{old_exe}.old"
-    final_bak = f"{final_str}.old"
     same_path = os.path.normcase(old_exe) == os.path.normcase(final_str)
-    tmp = str(temp_dir)
     ppid_val = int(parent_pid) if (parent_pid is not None and int(parent_pid) != int(pid)) else 0
 
-    wait_ppid_block = ""
-    if ppid_val > 0:
-        wait_ppid_block = (
-            f'set "PPID={ppid_val}"\r\n'
-            "set /a PTRIES=0\r\n"
-            ":wait_ppid\r\n"
-            'tasklist /FI "PID eq %PPID%" 2>nul | find "%PPID%" >nul\r\n'
-            "if errorlevel 1 goto settle\r\n"
-            "set /a PTRIES+=1\r\n"
-            "if %PTRIES% GEQ 20 goto settle\r\n"
-            "ping -n 2 127.0.0.1 >nul\r\n"
-            "goto wait_ppid\r\n"
+    prog_expr = _ps_quote(str(programs_dir)) if programs_dir is not None else "[Environment]::GetFolderPath('Programs')"
+    desk_expr = _ps_quote(str(desktop_dir)) if desktop_dir is not None else "[Environment]::GetFolderPath('Desktop')"
+
+    desktop_block = ""
+    if create_shortcut:
+        desktop_block = (
+            f"            $deskDir = {desk_expr}\r\n"
+            "            if ($deskDir) {\r\n"
+            "                if (-not (Test-Path -LiteralPath $deskDir)) { New-Item -ItemType Directory -Path $deskDir -Force | Out-Null }\r\n"
+            "                $dt = Join-Path $deskDir '_sd-offload_tmp_desk.lnk'\r\n"
+            "                $df = Join-Path $deskDir $name\r\n"
+            "                $sc2 = $ws.CreateShortcut($dt)\r\n"
+            "                $sc2.TargetPath = $FinalExe\r\n"
+            "                $sc2.WorkingDirectory = $FinalDir\r\n"
+            "                $sc2.IconLocation = ($FinalExe + ',0')\r\n"
+            "                $sc2.Save()\r\n"
+            "                if (Test-Path -LiteralPath $df) { Remove-Item -LiteralPath $df -Force }\r\n"
+            "                [System.IO.File]::Move($dt, $df)\r\n"
+            "            }\r\n"
         )
 
-    # Always create/update Windows Start Menu shortcut; optionally Desktop shortcut too.
-    # Pure ASCII PowerShell creates via ASCII temp .lnk then moves via Unicode .NET API
-    # so "SD 卡自動分類小工具.lnk" succeeds on all Windows locales.
-    desktop_ps = (
-        "$desk=[Environment]::GetFolderPath('Desktop'); "
-        "$dt=Join-Path $desk '_sd-offload_tmp_desk.lnk'; "
-        "$df=Join-Path $desk $name; "
-        "$sc2=$ws.CreateShortcut($dt); "
-        "$sc2.TargetPath=$env:SD_OFFLOAD_TARGET; "
-        "$sc2.WorkingDirectory=$env:SD_OFFLOAD_WORKDIR; "
-        "$sc2.IconLocation=$env:SD_OFFLOAD_TARGET+',0'; "
-        "$sc2.Save(); "
-        "if (Test-Path -LiteralPath $df) { Remove-Item -LiteralPath $df -Force }; "
-        "[System.IO.File]::Move($dt, $df); "
-        if create_shortcut
-        else ""
-    )
-    shortcut_block = (
-        'set "SD_OFFLOAD_TARGET=%FINAL_EXE%"\r\n'
-        'set "SD_OFFLOAD_WORKDIR=%FINAL_DIR%"\r\n'
-        'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '
-        '"$name=[string]::Concat(\'SD \',[char]0x5361,[char]0x81EA,[char]0x52D5,[char]0x5206,[char]0x985E,[char]0x5C0F,[char]0x5DE5,[char]0x5177,\'.lnk\'); '
-        "$ws=New-Object -ComObject WScript.Shell; "
-        "$prog=[Environment]::GetFolderPath('Programs'); "
-        "$pt=Join-Path $prog '_sd-offload_tmp_prog.lnk'; "
-        "$pf=Join-Path $prog $name; "
-        "$sc=$ws.CreateShortcut($pt); "
-        "$sc.TargetPath=$env:SD_OFFLOAD_TARGET; "
-        "$sc.WorkingDirectory=$env:SD_OFFLOAD_WORKDIR; "
-        "$sc.IconLocation=$env:SD_OFFLOAD_TARGET+',0'; "
-        "$sc.Save(); "
-        "if (Test-Path -LiteralPath $pf) { Remove-Item -LiteralPath $pf -Force }; "
-        "[System.IO.File]::Move($pt, $pf); "
-        f'{desktop_ps}" >nul 2>&1\r\n'
-    )
-
-    relaunch_line = 'start "" /D "%FINAL_DIR%" "%FINAL_EXE%" --restarted\r\n' if auto_relaunch else ""
-
-    backup_final_line = ""
-    restore_final_line = ""
-    del_final_bak_line = ""
-    del_check_line = 'if not exist "%BAK%" goto cleanup\r\n'
-    if not same_path:
-        backup_final_line = (
-            'if exist "%FINAL_BAK%" del /f /q "%FINAL_BAK%" >nul 2>&1\r\n'
-            'if exist "%FINAL_EXE%" move /y "%FINAL_EXE%" "%FINAL_BAK%" >nul 2>&1\r\n'
+    relaunch_block = ""
+    if auto_relaunch:
+        relaunch_block = (
+            "        Start-Process -FilePath $FinalExe -ArgumentList '--restarted' -WorkingDirectory $FinalDir | Out-Null\r\n"
         )
-        restore_final_line = '  if exist "%FINAL_BAK%" move /y "%FINAL_BAK%" "%FINAL_EXE%" >nul 2>&1\r\n'
-        del_final_bak_line = 'if exist "%FINAL_BAK%" del /f /q "%FINAL_BAK%" >nul 2>&1\r\n'
-        del_check_line = 'if not exist "%BAK%" if not exist "%FINAL_BAK%" goto cleanup\r\n'
 
     return (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "setlocal\r\n"
-        f'set "PID={int(pid)}"\r\n'
-        f'set "SRC={src}"\r\n'
-        f'set "OLD_EXE={old_exe}"\r\n'
-        f'set "FINAL_EXE={final_str}"\r\n'
-        f'set "FINAL_DIR={final_dir}"\r\n'
-        f'set "BAK={bak}"\r\n'
-        f'set "FINAL_BAK={final_bak}"\r\n'
-        f'set "TMPDIR={tmp}"\r\n'
-        "set /a TRIES=0\r\n"
-        ":wait_loop\r\n"
-        'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
-        f"if errorlevel 1 goto {'wait_ppid_start' if ppid_val > 0 else 'settle'}\r\n"
-        "set /a TRIES+=1\r\n"
-        f"if %TRIES% GEQ 30 goto {'wait_ppid_start' if ppid_val > 0 else 'settle'}\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        "goto wait_loop\r\n"
-        + (":wait_ppid_start\r\n" + wait_ppid_block if ppid_val > 0 else "")
-        + ":settle\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        ":do_swap\r\n"
-        'if not exist "%FINAL_DIR%" mkdir "%FINAL_DIR%" >nul 2>&1\r\n'
-        'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1\r\n'
-        f"{backup_final_line}"
-        'if exist "%OLD_EXE%" move /y "%OLD_EXE%" "%BAK%" >nul 2>&1\r\n'
-        'copy /y "%SRC%" "%FINAL_EXE%" >nul 2>&1\r\n'
-        "if errorlevel 1 (\r\n"
-        '  if exist "%BAK%" move /y "%BAK%" "%OLD_EXE%" >nul 2>&1\r\n'
-        f"{restore_final_line}"
-        "  goto cleanup\r\n"
-        ")\r\n"
-        'del /f /q "%SRC%" >nul 2>&1\r\n'
-        f"{shortcut_block}"
-        f"{relaunch_line}"
-        "set /a DEL_TRIES=0\r\n"
-        ":del_loop\r\n"
-        'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1\r\n'
-        f"{del_final_bak_line}"
-        f"{del_check_line}"
-        "set /a DEL_TRIES+=1\r\n"
-        "if %DEL_TRIES% GEQ 15 goto cleanup\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        "goto del_loop\r\n"
-        ":cleanup\r\n"
-        'if exist "%TMPDIR%" rmdir /s /q "%TMPDIR%" >nul 2>&1\r\n'
-        'del /f /q "%~f0" >nul 2>&1\r\n'
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n"
+        f"$TargetPid = {int(pid)}\r\n"
+        f"$ParentPid = {ppid_val}\r\n"
+        f"$Src = {_ps_quote(str(downloaded_exe))}\r\n"
+        f"$OldExe = {_ps_quote(old_exe)}\r\n"
+        f"$FinalExe = {_ps_quote(final_str)}\r\n"
+        f"$FinalDir = {_ps_quote(str(dst_final.parent))}\r\n"
+        f"$Bak = {_ps_quote(old_exe + '.old')}\r\n"
+        f"$FinalBak = {_ps_quote(final_str + '.old')}\r\n"
+        f"$TmpDir = {_ps_quote(str(temp_dir))}\r\n"
+        f"$SamePath = {'$true' if same_path else '$false'}\r\n"
+        "try {\r\n"
+        "    for ($i = 0; $i -lt 60; $i++) {\r\n"
+        "        $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue\r\n"
+        "        if (-not $proc) { break }\r\n"
+        "        Start-Sleep -Milliseconds 500\r\n"
+        "    }\r\n"
+        "    if ($ParentPid -gt 0 -and $ParentPid -ne $TargetPid) {\r\n"
+        "        for ($i = 0; $i -lt 40; $i++) {\r\n"
+        "            $pp = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue\r\n"
+        "            if (-not $pp) { break }\r\n"
+        "            $ppPath = ''\r\n"
+        "            try { $ppPath = $pp.Path } catch { $ppPath = '' }\r\n"
+        "            if (-not $ppPath -or ($ppPath.ToLowerInvariant() -ne $OldExe.ToLowerInvariant())) { break }\r\n"
+        "            Start-Sleep -Milliseconds 500\r\n"
+        "        }\r\n"
+        "    }\r\n"
+        "    Start-Sleep -Milliseconds 500\r\n"
+        "    if (-not (Test-Path -LiteralPath $FinalDir)) {\r\n"
+        "        New-Item -ItemType Directory -Path $FinalDir -Force | Out-Null\r\n"
+        "    }\r\n"
+        "    if (Test-Path -LiteralPath $Bak) { Remove-Item -LiteralPath $Bak -Force }\r\n"
+        "    if ((-not $SamePath) -and (Test-Path -LiteralPath $FinalBak)) { Remove-Item -LiteralPath $FinalBak -Force }\r\n"
+        "    $aborted = $false\r\n"
+        "    if (Test-Path -LiteralPath $OldExe) {\r\n"
+        "        for ($i = 0; $i -lt 10; $i++) {\r\n"
+        "            try {\r\n"
+        "                [System.IO.File]::Move($OldExe, $Bak)\r\n"
+        "                break\r\n"
+        "            } catch {\r\n"
+        "                Start-Sleep -Milliseconds 500\r\n"
+        "            }\r\n"
+        "        }\r\n"
+        "        if ($SamePath -and (Test-Path -LiteralPath $OldExe)) {\r\n"
+        "            $aborted = $true\r\n"
+        "        }\r\n"
+        "    }\r\n"
+        "    if ((-not $aborted) -and (-not $SamePath) -and (Test-Path -LiteralPath $FinalExe)) {\r\n"
+        "        for ($i = 0; $i -lt 10; $i++) {\r\n"
+        "            try {\r\n"
+        "                [System.IO.File]::Move($FinalExe, $FinalBak)\r\n"
+        "                break\r\n"
+        "            } catch {\r\n"
+        "                Start-Sleep -Milliseconds 500\r\n"
+        "            }\r\n"
+        "        }\r\n"
+        "    }\r\n"
+        "    $copied = $false\r\n"
+        "    if (-not $aborted) {\r\n"
+        "        try {\r\n"
+        "            [System.IO.File]::Copy($Src, $FinalExe, $true)\r\n"
+        "            $copied = $true\r\n"
+        "        } catch {\r\n"
+        "            if (Test-Path -LiteralPath $Bak) {\r\n"
+        "                try { [System.IO.File]::Move($Bak, $OldExe) } catch {}\r\n"
+        "            }\r\n"
+        "            if ((-not $SamePath) -and (Test-Path -LiteralPath $FinalBak)) {\r\n"
+        "                try { [System.IO.File]::Move($FinalBak, $FinalExe) } catch {}\r\n"
+        "            }\r\n"
+        "        }\r\n"
+        "    }\r\n"
+        "    if ($copied) {\r\n"
+        "        if (Test-Path -LiteralPath $Src) { Remove-Item -LiteralPath $Src -Force }\r\n"
+        "        try {\r\n"
+        "            $name = [string]::Concat('SD ',[char]0x5361,[char]0x81EA,[char]0x52D5,[char]0x5206,[char]0x985E,[char]0x5C0F,[char]0x5DE5,[char]0x5177,'.lnk')\r\n"
+        "            $ws = New-Object -ComObject WScript.Shell\r\n"
+        f"            $progDir = {prog_expr}\r\n"
+        "            if ($progDir) {\r\n"
+        "                if (-not (Test-Path -LiteralPath $progDir)) { New-Item -ItemType Directory -Path $progDir -Force | Out-Null }\r\n"
+        "                $pt = Join-Path $progDir '_sd-offload_tmp_prog.lnk'\r\n"
+        "                $pf = Join-Path $progDir $name\r\n"
+        "                $sc = $ws.CreateShortcut($pt)\r\n"
+        "                $sc.TargetPath = $FinalExe\r\n"
+        "                $sc.WorkingDirectory = $FinalDir\r\n"
+        "                $sc.IconLocation = ($FinalExe + ',0')\r\n"
+        "                $sc.Save()\r\n"
+        "                if (Test-Path -LiteralPath $pf) { Remove-Item -LiteralPath $pf -Force }\r\n"
+        "                [System.IO.File]::Move($pt, $pf)\r\n"
+        "            }\r\n"
+        f"{desktop_block}"
+        "        } catch {}\r\n"
+        f"{relaunch_block}"
+        "        for ($i = 0; $i -lt 15; $i++) {\r\n"
+        "            if (Test-Path -LiteralPath $Bak) { Remove-Item -LiteralPath $Bak -Force }\r\n"
+        "            if ((-not $SamePath) -and (Test-Path -LiteralPath $FinalBak)) { Remove-Item -LiteralPath $FinalBak -Force }\r\n"
+        "            if ((-not $SamePath) -and (Test-Path -LiteralPath $OldExe)) { Remove-Item -LiteralPath $OldExe -Force }\r\n"
+        "            $left = (Test-Path -LiteralPath $Bak) -or ((-not $SamePath) -and ((Test-Path -LiteralPath $FinalBak) -or (Test-Path -LiteralPath $OldExe)))\r\n"
+        "            if (-not $left) { break }\r\n"
+        "            Start-Sleep -Milliseconds 500\r\n"
+        "        }\r\n"
+        "    }\r\n"
+        "} finally {\r\n"
+        "    if ($TmpDir -and (Test-Path -LiteralPath $TmpDir)) {\r\n"
+        "        Remove-Item -LiteralPath $TmpDir -Recurse -Force\r\n"
+        "    }\r\n"
+        "    if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {\r\n"
+        "        Remove-Item -LiteralPath $PSCommandPath -Force\r\n"
+        "    }\r\n"
+        "}\r\n"
     )
 
 
@@ -667,7 +695,7 @@ def launch_in_place_update(
         except OSError:
             pass
         parent_pid = os.getppid() if (pid is None and getattr(sys, "frozen", False)) else None
-        script_path = Path(tempfile.gettempdir()) / f"sd-offload_update_{current_pid}.bat"
+        script_path = Path(tempfile.gettempdir()) / f"sd-offload_update_{current_pid}.ps1"
         script_text = build_windows_updater_script(
             pid=current_pid,
             downloaded_exe=downloaded_file.resolve(),
@@ -678,11 +706,24 @@ def launch_in_place_update(
             create_shortcut=create_shortcut,
             auto_relaunch=auto_relaunch,
         )
-        script_path.write_text(script_text, encoding="utf-8")
-        creation_flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
+        # UTF-8 with BOM so Windows PowerShell 5.1 preserves non-ASCII (e.g. OneDrive\文件) paths.
+        script_path.write_text(script_text, encoding="utf-8-sig")
         subprocess.Popen(
-            ["cmd.exe", "/c", str(script_path)],
-            creationflags=creation_flags,
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=WINDOWS_UPDATER_CREATION_FLAGS,
             close_fds=True,
             env=clean_env,
         )
