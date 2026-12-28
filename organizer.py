@@ -448,7 +448,7 @@ def copy_media_files(
 ) -> CopyResult:
     """Copy ``files`` into ``<target_root>/YYYY-MM-DD/`` folders without modifying originals.
 
-    Uses atomic temporary files (``.sdorg_tmp``) cleaned up immediately on cancel/error.
+    Uses atomic temporary files (``.sd-offload_tmp``) cleaned up immediately on cancel/error.
     """
     result = CopyResult()
     total_files = len(files)
@@ -540,7 +540,7 @@ def copy_media_files(
                 _emit_progress(idx, media.source_path.name, force=False)
                 continue
 
-            tmp_path = dest_folder / f".{final_dest.name}.sdorg_tmp"
+            tmp_path = dest_folder / f".{final_dest.name}.sd-offload_tmp"
             src_stat = media.source_path.stat()
 
             with media.source_path.open("rb") as src_fp, tmp_path.open("wb") as dst_fp:

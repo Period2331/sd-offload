@@ -33,7 +33,7 @@ if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
 
-    MUTEX_NAME = r"Local\SDCardAutoOrganizerMutex"
+    MUTEX_NAME = r"Local\SDOffloadMutex"
     ERROR_ALREADY_EXISTS = 183
 
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -87,7 +87,7 @@ def _acquire_single_instance_lock() -> tuple[object | None, bool]:
             return handle, False
         return handle, True
 
-    lock_path = Path(tempfile.gettempdir()) / "sd_card_organizer.lock"
+    lock_path = Path(tempfile.gettempdir()) / "sd-offload.lock"
     try:
         fp = lock_path.open("a+", encoding="utf-8")
         fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -110,12 +110,12 @@ def _release_single_instance_lock(handle: object | None) -> None:
             pass
 
 
-class SDOrganizerApp:
+class SDOffloadApp:
     def __init__(self, open_settings_on_start: bool = False) -> None:
         self.app_dir = get_app_dir()
-        self.log_path = self.app_dir / "sd_organizer.log"
+        self.log_path = self.app_dir / "sd-offload.log"
         _setup_logging(self.log_path)
-        self.logger = logging.getLogger("SDOrganizerApp")
+        self.logger = logging.getLogger("SDOffloadApp")
 
         self.config, self.is_first_run = load_config()
         if getattr(sys, "frozen", False):
@@ -444,7 +444,7 @@ class SDOrganizerApp:
         self.root.after(2000, self._poll_theme)
 
     def run(self) -> None:
-        self.logger.info("Starting SD Card Auto-Organizer")
+        self.logger.info("Starting SDOffload")
         self.tray.start()
         self.watcher.start()
         self.tray.notify(
@@ -491,13 +491,16 @@ class SDOrganizerApp:
         self.root.quit()
 
     def _shutdown(self) -> None:
-        self.logger.info("Shutting down SD Card Auto-Organizer")
+        self.logger.info("Shutting down SDOffload")
         self.watcher.stop()
         self.tray.stop()
         try:
             self.root.destroy()
         except tk.TclError:
             pass
+
+
+SDOrganizerApp = SDOffloadApp
 
 
 def main() -> int:
@@ -524,7 +527,7 @@ def main() -> int:
 
     open_settings = "--settings" in sys.argv[1:]
     try:
-        app = SDOrganizerApp(open_settings_on_start=open_settings)
+        app = SDOffloadApp(open_settings_on_start=open_settings)
         app.run()
     finally:
         _release_single_instance_lock(lock_handle)

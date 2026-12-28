@@ -1,5 +1,13 @@
 # 更新紀錄（Changelog）
 
+## [v1.5.1] - 2026-12-29
+
+### 變更
+- **品牌更名為 `SDOffload`（內部指令／識別字改用 `sd-offload`）**：同步更新 Windows / macOS 執行檔與壓縮檔名稱（`SDOffload.exe`、`SDOffload.app`、`SDOffload-macOS.zip`）、GitHub 儲存庫（`Period2331/sd-offload`）、紀錄檔（`sd-offload.log`）、暫存檔（`.sd-offload_tmp`）與開機啟動項目名稱。
+- **舊版無縫遷移相容**：自動從舊版 `SDCardOrganizer` 目錄遷移既有 `config.json` 設定、更新開機自動啟動項目並清理舊機碼／LaunchAgent、支援 macOS 原地更新自動將 `SDCardOrganizer.app` 更名為 `SDOffload.app`，以及清理新舊 `.exe.old`／`.app.bak` 殘留檔。
+
+---
+
 ## [v1.5.0] - 2026-12-26
 
 ### 新增

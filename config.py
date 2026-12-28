@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
@@ -56,18 +57,22 @@ VALID_DATE_FORMATS: tuple[str, ...] = (
     "YYYY_M_D",
 )
 
-APP_VERSION = "v1.5.0"
-GITHUB_REPO = "Period2331/sd-card-auto-transfer"
+APP_NAME_EN = "SDOffload"
+APP_SLUG = "sd-offload"
+APP_VERSION = "v1.5.1"
+GITHUB_REPO = "Period2331/sd-offload"
 
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
-STARTUP_VALUE_NAME = "SDCardOrganizer"
-MAC_LAUNCH_AGENT_LABEL = "com.sdcardorganizer.app"
+STARTUP_VALUE_NAME = "SDOffload"
+LEGACY_STARTUP_VALUE_NAME = "SDCardOrganizer"
+MAC_LAUNCH_AGENT_LABEL = "com.sd-offload.app"
+LEGACY_MAC_LAUNCH_AGENT_LABEL = "com.sdcardorganizer.app"
 
 
 def _is_dir_writable(path: Path) -> bool:
     try:
         path.mkdir(parents=True, exist_ok=True)
-        probe = path / ".sdorg_write_probe"
+        probe = path / ".sd-offload_write_probe"
         probe.write_text("", encoding="utf-8")
         probe.unlink(missing_ok=True)
         return True
@@ -75,19 +80,38 @@ def _is_dir_writable(path: Path) -> bool:
         return False
 
 
+def _migrate_legacy_config_if_missing(new_dir: Path, legacy_dir: Path) -> None:
+    """Silently copy legacy SDCardOrganizer config.json into SDOffload dir on first launch."""
+    try:
+        new_cfg = new_dir / "config.json"
+        legacy_cfg = legacy_dir / "config.json"
+        if not new_cfg.exists() and legacy_cfg.is_file():
+            new_dir.mkdir(parents=True, exist_ok=True)
+            tmp_cfg = new_dir / "config.json.tmp"
+            shutil.copy2(legacy_cfg, tmp_cfg)
+            tmp_cfg.replace(new_cfg)
+    except OSError:
+        pass
+
+
 def get_app_dir() -> Path:
     """Return the writable data/config directory for the app (PyInstaller-safe)."""
     if getattr(sys, "frozen", False):
         if sys.platform == "darwin":
-            app_support = Path.home() / "Library" / "Application Support" / "SDCardOrganizer"
+            base = Path.home() / "Library" / "Application Support"
+            app_support = base / APP_NAME_EN
             app_support.mkdir(parents=True, exist_ok=True)
+            _migrate_legacy_config_if_missing(app_support, base / "SDCardOrganizer")
             return app_support
         exe_dir = Path(sys.executable).resolve().parent
-        if _is_dir_writable(exe_dir):
-            return exe_dir
         local_base = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
-        fallback = local_base / "SDCardOrganizer"
+        if _is_dir_writable(exe_dir):
+            if os.path.normcase(str(exe_dir)) == os.path.normcase(str((local_base / APP_NAME_EN).resolve())):
+                _migrate_legacy_config_if_missing(exe_dir, local_base / "SDCardOrganizer")
+            return exe_dir
+        fallback = local_base / APP_NAME_EN
         fallback.mkdir(parents=True, exist_ok=True)
+        _migrate_legacy_config_if_missing(fallback, local_base / "SDCardOrganizer")
         return fallback
     return Path(__file__).resolve().parent
 
@@ -217,8 +241,8 @@ def get_pythonw_executable() -> Path:
     return pythonw if pythonw.exists() else exe
 
 
-def _mac_launch_agent_path() -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{MAC_LAUNCH_AGENT_LABEL}.plist"
+def _mac_launch_agent_path(label: str = MAC_LAUNCH_AGENT_LABEL) -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
 def is_autostart_enabled() -> bool:
@@ -226,15 +250,22 @@ def is_autostart_enabled() -> bool:
     if sys.platform == "win32":
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_PATH, 0, winreg.KEY_READ) as key:
-                value, _ = winreg.QueryValueEx(key, STARTUP_VALUE_NAME)
-                return bool(value)
-        except FileNotFoundError:
-            return False
+                for name in (STARTUP_VALUE_NAME, LEGACY_STARTUP_VALUE_NAME):
+                    try:
+                        value, _ = winreg.QueryValueEx(key, name)
+                        if value:
+                            return True
+                    except FileNotFoundError:
+                        continue
+                return False
         except OSError:
             return False
 
     if sys.platform == "darwin":
-        return _mac_launch_agent_path().exists()
+        return (
+            _mac_launch_agent_path(MAC_LAUNCH_AGENT_LABEL).exists()
+            or _mac_launch_agent_path(LEGACY_MAC_LAUNCH_AGENT_LABEL).exists()
+        )
 
     return False
 
@@ -252,15 +283,21 @@ def set_autostart(enabled: bool, main_script: Path | None = None) -> None:
                     pythonw = get_pythonw_executable()
                     cmd = f'"{pythonw}" "{script_path}"'
                 winreg.SetValueEx(key, STARTUP_VALUE_NAME, 0, winreg.REG_SZ, cmd)
-            else:
                 try:
-                    winreg.DeleteValue(key, STARTUP_VALUE_NAME)
+                    winreg.DeleteValue(key, LEGACY_STARTUP_VALUE_NAME)
                 except FileNotFoundError:
                     pass
+            else:
+                for name in (STARTUP_VALUE_NAME, LEGACY_STARTUP_VALUE_NAME):
+                    try:
+                        winreg.DeleteValue(key, name)
+                    except FileNotFoundError:
+                        pass
         return
 
     if sys.platform == "darwin":
-        plist_path = _mac_launch_agent_path()
+        plist_path = _mac_launch_agent_path(MAC_LAUNCH_AGENT_LABEL)
+        legacy_plist = _mac_launch_agent_path(LEGACY_MAC_LAUNCH_AGENT_LABEL)
         if enabled:
             plist_path.parent.mkdir(parents=True, exist_ok=True)
             if getattr(sys, "frozen", False):
@@ -275,17 +312,22 @@ def set_autostart(enabled: bool, main_script: Path | None = None) -> None:
             }
             with plist_path.open("wb") as fp:
                 plistlib.dump(plist_data, fp)
-        else:
             try:
-                plist_path.unlink(missing_ok=True)
+                legacy_plist.unlink(missing_ok=True)
             except OSError:
                 pass
+        else:
+            for p in (plist_path, legacy_plist):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def get_windows_install_dir() -> Path:
     """Return the fixed per-user Windows install directory (no admin required)."""
     local_base = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
-    return local_base / "SDCardOrganizer"
+    return local_base / APP_NAME_EN
 
 
 def get_desktop_dir() -> Path:
@@ -346,21 +388,21 @@ def _create_windows_lnk(
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
     # Create via pure-ASCII temp filename first because WScript.Shell.CreateShortcut
     # uses the ANSI codepage and rejects non-ASCII shortcut names on en-US Windows.
-    tmp_lnk = lnk_path.with_name(f"_sdorg_tmp_{os.getpid()}.lnk")
+    tmp_lnk = lnk_path.with_name(f"_sd-offload_tmp_{os.getpid()}.lnk")
     env = os.environ.copy()
-    env["SDORG_LNK"] = str(tmp_lnk)
-    env["SDORG_TARGET"] = str(target_path)
-    env["SDORG_ARGS"] = args
-    env["SDORG_WORKDIR"] = str(work_dir)
-    env["SDORG_ICON"] = icon_loc
+    env["SD_OFFLOAD_LNK"] = str(tmp_lnk)
+    env["SD_OFFLOAD_TARGET"] = str(target_path)
+    env["SD_OFFLOAD_ARGS"] = args
+    env["SD_OFFLOAD_WORKDIR"] = str(work_dir)
+    env["SD_OFFLOAD_ICON"] = icon_loc
 
     ps_cmd = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        "$sc = $ws.CreateShortcut($env:SDORG_LNK); "
-        "$sc.TargetPath = $env:SDORG_TARGET; "
-        "$sc.Arguments = $env:SDORG_ARGS; "
-        "$sc.WorkingDirectory = $env:SDORG_WORKDIR; "
-        "$sc.IconLocation = $env:SDORG_ICON; "
+        "$sc = $ws.CreateShortcut($env:SD_OFFLOAD_LNK); "
+        "$sc.TargetPath = $env:SD_OFFLOAD_TARGET; "
+        "$sc.Arguments = $env:SD_OFFLOAD_ARGS; "
+        "$sc.WorkingDirectory = $env:SD_OFFLOAD_WORKDIR; "
+        "$sc.IconLocation = $env:SD_OFFLOAD_ICON; "
         "$sc.Save()"
     )
     creation_flags = 0x08000000  # CREATE_NO_WINDOW

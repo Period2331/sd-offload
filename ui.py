@@ -1482,7 +1482,7 @@ class UpdateDialog(tk.Toplevel):
             self._safe_after(_update)
 
         def _worker() -> None:
-            temp_dir = Path(tempfile.mkdtemp(prefix="sdorg_update_"))
+            temp_dir = Path(tempfile.mkdtemp(prefix="sd-offload_update_"))
             try:
                 downloaded_path = download_update_asset(
                     self.release,

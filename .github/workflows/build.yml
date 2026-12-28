@@ -33,13 +33,13 @@ jobs:
         run: python -c "from pathlib import Path; from icon_gen import ensure_icon_file; ensure_icon_file(Path('assets/sd_icon.ico'))"
 
       - name: Build Windows EXE
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name SDCardOrganizer --icon "assets\sd_icon.ico" main.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name SDOffload --icon "assets\sd_icon.ico" main.py
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v7
         with:
-          name: SDCardOrganizer-Windows
-          path: dist/SDCardOrganizer.exe
+          name: SDOffload-Windows
+          path: dist/SDOffload.exe
 
   build-macos:
     runs-on: macos-15-intel
@@ -60,17 +60,17 @@ jobs:
 
       - name: Build macOS APP
         run: |
-          python3 -m PyInstaller --noconfirm --clean --onedir --windowed --name SDCardOrganizer main.py
-          codesign --force --deep --sign - dist/SDCardOrganizer.app
-          codesign --verify --deep --verbose=2 dist/SDCardOrganizer.app
+          python3 -m PyInstaller --noconfirm --clean --onedir --windowed --name SDOffload main.py
+          codesign --force --deep --sign - dist/SDOffload.app
+          codesign --verify --deep --verbose=2 dist/SDOffload.app
           cd dist
-          ditto -c -k --sequesterRsrc --keepParent SDCardOrganizer.app SDCardOrganizer-macOS.zip
+          ditto -c -k --sequesterRsrc --keepParent SDOffload.app SDOffload-macOS.zip
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v7
         with:
-          name: SDCardOrganizer-macOS
-          path: dist/SDCardOrganizer-macOS.zip
+          name: SDOffload-macOS
+          path: dist/SDOffload-macOS.zip
 
   publish:
     needs: [build-windows, build-macos]
@@ -83,14 +83,14 @@ jobs:
         if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          name: SDCardOrganizer-Windows
+          name: SDOffload-Windows
           path: artifacts/windows
 
       - name: Download macOS artifact
         if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          name: SDCardOrganizer-macOS
+          name: SDOffload-macOS
           path: artifacts/macos
 
       - name: Publish or update GitHub Release
@@ -110,14 +110,14 @@ jobs:
 
           mkdir -p release_assets
           ASSETS=()
-          if [[ -f artifacts/windows/SDCardOrganizer.exe ]]; then
-            WIN_ASSET="release_assets/SDCardOrganizer-${TAG_NAME}-windows-x64.exe"
-            cp -f artifacts/windows/SDCardOrganizer.exe "$WIN_ASSET"
+          if [[ -f artifacts/windows/SDOffload.exe ]]; then
+            WIN_ASSET="release_assets/SDOffload-${TAG_NAME}-windows-x64.exe"
+            cp -f artifacts/windows/SDOffload.exe "$WIN_ASSET"
             ASSETS+=("$WIN_ASSET")
           fi
-          if [[ -f artifacts/macos/SDCardOrganizer-macOS.zip ]]; then
-            MAC_ASSET="release_assets/SDCardOrganizer-${TAG_NAME}-macos.zip"
-            cp -f artifacts/macos/SDCardOrganizer-macOS.zip "$MAC_ASSET"
+          if [[ -f artifacts/macos/SDOffload-macOS.zip ]]; then
+            MAC_ASSET="release_assets/SDOffload-${TAG_NAME}-macos.zip"
+            cp -f artifacts/macos/SDOffload-macOS.zip "$MAC_ASSET"
             ASSETS+=("$MAC_ASSET")
           fi
           if [[ ${#ASSETS[@]} -eq 0 ]]; then
@@ -129,6 +129,6 @@ jobs:
             gh release upload "$TAG_NAME" "${ASSETS[@]}" -R "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG_NAME" "${ASSETS[@]}" -R "$GITHUB_REPOSITORY" \
-              --title "SD Card Auto-Transfer $TAG_NAME" \
-              --notes "SD Card 自動過檔工具 $TAG_NAME"
+              --title "SDOffload $TAG_NAME" \
+              --notes "SD 卡自動分類小工具（SDOffload） $TAG_NAME"
           fi

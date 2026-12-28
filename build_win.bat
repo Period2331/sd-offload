@@ -25,10 +25,10 @@ if errorlevel 1 (
     if errorlevel 1 exit /b 1
 )
 
-echo [3/3] Building dist\SDCardOrganizer.exe ...
-%PYTHON_EXE% -m PyInstaller --noconfirm --clean --onefile --windowed --name SDCardOrganizer --icon "assets\sd_icon.ico" main.py
+echo [3/3] Building dist\SDOffload.exe ...
+%PYTHON_EXE% -m PyInstaller --noconfirm --clean --onefile --windowed --name SDOffload --icon "assets\sd_icon.ico" main.py
 if errorlevel 1 exit /b 1
 
 echo.
-echo Build complete: %cd%\dist\SDCardOrganizer.exe
+echo Build complete: %cd%\dist\SDOffload.exe
 exit /b 0

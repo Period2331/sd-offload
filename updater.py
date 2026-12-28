@@ -157,7 +157,7 @@ def _default_fetcher(url: str, timeout: float) -> bytes:
         url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"SDCardOrganizer/{APP_VERSION}",
+            "User-Agent": f"SDOffload/{APP_VERSION}",
         },
     )
     with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
@@ -216,7 +216,7 @@ def check_for_update(
 def _default_opener(url: str, timeout: float):
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": f"SDCardOrganizer/{APP_VERSION}"},
+        headers={"User-Agent": f"SDOffload/{APP_VERSION}"},
     )
     return urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context())
 
@@ -305,9 +305,16 @@ def find_macos_app_bundle(executable_path: Path) -> Path | None:
 
 
 def resolve_windows_final_exe(target_exe: Path, install_dir: Path | None = None) -> Path:
-    """Return fixed per-user Windows install path (Plan B: ``%LOCALAPPDATA%\\SDCardOrganizer\\SDCardOrganizer.exe``)."""
+    """Return fixed per-user Windows install path (Plan B: ``%LOCALAPPDATA%\\SDOffload\\SDOffload.exe``)."""
     base_dir = install_dir if install_dir is not None else get_windows_install_dir()
-    return base_dir / "SDCardOrganizer.exe"
+    return base_dir / "SDOffload.exe"
+
+
+def resolve_macos_final_app(app_bundle: Path) -> Path:
+    """Return target macOS ``.app`` path, renaming legacy ``SDCardOrganizer.app`` to ``SDOffload.app``."""
+    if app_bundle.name.lower() == "sdcardorganizer.app":
+        return app_bundle.with_name("SDOffload.app")
+    return app_bundle
 
 
 def migrate_windows_config_if_needed(old_exe: Path, final_exe: Path) -> bool:
@@ -337,7 +344,7 @@ def cleanup_old_update_files(executable_path: Path | None = None) -> int:
                 if not entry.is_file():
                     continue
                 low = entry.name.lower()
-                if low.startswith("sdcardorganizer") and low.endswith(".exe.old"):
+                if low.startswith(("sdoffload", "sdcardorganizer")) and low.endswith(".exe.old"):
                     try:
                         entry.unlink(missing_ok=True)
                         removed += 1
@@ -348,13 +355,18 @@ def cleanup_old_update_files(executable_path: Path | None = None) -> int:
     if sys.platform == "darwin":
         app_bundle = find_macos_app_bundle(exe_path)
         if app_bundle is not None:
-            bak_path = app_bundle.with_name(f"{app_bundle.name}.bak")
-            if bak_path.exists():
-                try:
-                    shutil.rmtree(bak_path)
-                    removed += 1
-                except OSError:
-                    pass
+            candidates = {
+                app_bundle.with_name(f"{app_bundle.name}.bak"),
+                app_bundle.with_name("SDOffload.app.bak"),
+                app_bundle.with_name("SDCardOrganizer.app.bak"),
+            }
+            for bak_path in candidates:
+                if bak_path.exists():
+                    try:
+                        shutil.rmtree(bak_path)
+                        removed += 1
+                    except OSError:
+                        pass
     return removed
 
 
@@ -418,12 +430,12 @@ def build_windows_updater_script(
     # so "SD 卡自動分類小工具.lnk" succeeds on all Windows locales.
     desktop_ps = (
         "$desk=[Environment]::GetFolderPath('Desktop'); "
-        "$dt=Join-Path $desk '_sdorg_tmp_desk.lnk'; "
+        "$dt=Join-Path $desk '_sd-offload_tmp_desk.lnk'; "
         "$df=Join-Path $desk $name; "
         "$sc2=$ws.CreateShortcut($dt); "
-        "$sc2.TargetPath=$env:SDORG_TARGET; "
-        "$sc2.WorkingDirectory=$env:SDORG_WORKDIR; "
-        "$sc2.IconLocation=$env:SDORG_TARGET+',0'; "
+        "$sc2.TargetPath=$env:SD_OFFLOAD_TARGET; "
+        "$sc2.WorkingDirectory=$env:SD_OFFLOAD_WORKDIR; "
+        "$sc2.IconLocation=$env:SD_OFFLOAD_TARGET+',0'; "
         "$sc2.Save(); "
         "if (Test-Path -LiteralPath $df) { Remove-Item -LiteralPath $df -Force }; "
         "[System.IO.File]::Move($dt, $df); "
@@ -431,18 +443,18 @@ def build_windows_updater_script(
         else ""
     )
     shortcut_block = (
-        'set "SDORG_TARGET=%FINAL_EXE%"\r\n'
-        'set "SDORG_WORKDIR=%FINAL_DIR%"\r\n'
+        'set "SD_OFFLOAD_TARGET=%FINAL_EXE%"\r\n'
+        'set "SD_OFFLOAD_WORKDIR=%FINAL_DIR%"\r\n'
         'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '
         '"$name=[string]::Concat(\'SD \',[char]0x5361,[char]0x81EA,[char]0x52D5,[char]0x5206,[char]0x985E,[char]0x5C0F,[char]0x5DE5,[char]0x5177,\'.lnk\'); '
         "$ws=New-Object -ComObject WScript.Shell; "
         "$prog=[Environment]::GetFolderPath('Programs'); "
-        "$pt=Join-Path $prog '_sdorg_tmp_prog.lnk'; "
+        "$pt=Join-Path $prog '_sd-offload_tmp_prog.lnk'; "
         "$pf=Join-Path $prog $name; "
         "$sc=$ws.CreateShortcut($pt); "
-        "$sc.TargetPath=$env:SDORG_TARGET; "
-        "$sc.WorkingDirectory=$env:SDORG_WORKDIR; "
-        "$sc.IconLocation=$env:SDORG_TARGET+',0'; "
+        "$sc.TargetPath=$env:SD_OFFLOAD_TARGET; "
+        "$sc.WorkingDirectory=$env:SD_OFFLOAD_WORKDIR; "
+        "$sc.IconLocation=$env:SD_OFFLOAD_TARGET+',0'; "
         "$sc.Save(); "
         "if (Test-Path -LiteralPath $pf) { Remove-Item -LiteralPath $pf -Force }; "
         "[System.IO.File]::Move($pt, $pf); "
@@ -523,31 +535,60 @@ def build_macos_updater_script(
     temp_dir: Path,
     create_shortcut: bool = True,
     auto_relaunch: bool = True,
+    final_app_bundle: Path | None = None,
 ) -> str:
-    """Generate a bash script that replaces .app, removes old backup, optionally creates Desktop shortcut, and relaunches."""
+    """Generate a bash script that replaces .app (migrating legacy name if needed), removes old backup, optionally creates Desktop shortcut, and relaunches."""
+    dst_final = final_app_bundle if final_app_bundle is not None else resolve_macos_final_app(app_bundle)
+    same_path = str(app_bundle) == str(dst_final)
     zip_q = _sh_quote(str(downloaded_zip))
     app_q = _sh_quote(str(app_bundle))
+    final_q = _sh_quote(str(dst_final))
     bak_q = _sh_quote(f"{app_bundle}.bak")
+    final_bak_q = _sh_quote(f"{dst_final}.bak")
     tmp_q = _sh_quote(str(temp_dir))
     extract_q = _sh_quote(str(temp_dir / "extracted"))
 
     shortcut_block = ""
     if create_shortcut:
+        old_link_cleanup = ""
+        if not same_path:
+            old_link_cleanup = (
+                '  OLD_DESKTOP_LINK="$HOME/Desktop/$(basename "$APP_BUNDLE")"\n'
+                '  if [ -L "$OLD_DESKTOP_LINK" ]; then rm -f "$OLD_DESKTOP_LINK" 2>/dev/null || true; fi\n'
+            )
         shortcut_block = (
-            '  DESKTOP_LINK="$HOME/Desktop/$(basename "$APP_BUNDLE")"\n'
-            '  if [ -d "$HOME/Desktop" ] && [ "$APP_BUNDLE" != "$DESKTOP_LINK" ]; then\n'
+            '  DESKTOP_LINK="$HOME/Desktop/$(basename "$FINAL_APP")"\n'
+            '  if [ -d "$HOME/Desktop" ] && [ "$FINAL_APP" != "$DESKTOP_LINK" ]; then\n'
             '    if [ ! -e "$DESKTOP_LINK" ] || [ -L "$DESKTOP_LINK" ]; then\n'
-            '      ln -sfn "$APP_BUNDLE" "$DESKTOP_LINK" 2>/dev/null || true\n'
+            '      ln -sfn "$FINAL_APP" "$DESKTOP_LINK" 2>/dev/null || true\n'
             "    fi\n"
             "  fi\n"
+            f"{old_link_cleanup}"
         )
 
     relaunch_block = ""
     if auto_relaunch:
         relaunch_block = (
             "  sleep 1\n"
-            '  open -n "$APP_BUNDLE" --args --restarted\n'
+            '  open -n "$FINAL_APP" --args --restarted\n'
         )
+
+    backup_final_block = ""
+    restore_final_block = ""
+    rm_final_bak_block = ""
+    if not same_path:
+        backup_final_block = (
+            'rm -rf "$FINAL_BAK"\n'
+            'if [ -d "$FINAL_APP" ]; then\n'
+            '  mv "$FINAL_APP" "$FINAL_BAK" || { mv "$BAK_BUNDLE" "$APP_BUNDLE" 2>/dev/null || true; rm -rf "$TMP_DIR"; rm -f "$0"; exit 1; }\n'
+            "fi\n"
+        )
+        restore_final_block = (
+            '  if [ -d "$FINAL_BAK" ]; then\n'
+            '    mv "$FINAL_BAK" "$FINAL_APP"\n'
+            "  fi\n"
+        )
+        rm_final_bak_block = '  rm -rf "$FINAL_BAK"\n'
 
     return (
         "#!/usr/bin/env bash\n"
@@ -555,7 +596,9 @@ def build_macos_updater_script(
         f"PID={int(pid)}\n"
         f"ZIP_PATH={zip_q}\n"
         f"APP_BUNDLE={app_q}\n"
+        f"FINAL_APP={final_q}\n"
         f"BAK_BUNDLE={bak_q}\n"
+        f"FINAL_BAK={final_bak_q}\n"
         f"TMP_DIR={tmp_q}\n"
         f"EXTRACT_DIR={extract_q}\n"
         "TRIES=0\n"
@@ -583,15 +626,18 @@ def build_macos_updater_script(
         'if [ -d "$APP_BUNDLE" ]; then\n'
         '  mv "$APP_BUNDLE" "$BAK_BUNDLE" || { rm -rf "$TMP_DIR"; rm -f "$0"; exit 1; }\n'
         "fi\n"
-        'if mv "$NEW_APP" "$APP_BUNDLE" 2>/dev/null || ditto "$NEW_APP" "$APP_BUNDLE"; then\n'
+        f"{backup_final_block}"
+        'if mv "$NEW_APP" "$FINAL_APP" 2>/dev/null || ditto "$NEW_APP" "$FINAL_APP"; then\n'
         '  rm -rf "$BAK_BUNDLE"\n'
-        '  xattr -cr "$APP_BUNDLE" 2>/dev/null || true\n'
+        f"{rm_final_bak_block}"
+        '  xattr -cr "$FINAL_APP" 2>/dev/null || true\n'
         f"{shortcut_block}"
         f"{relaunch_block}"
         "else\n"
         '  if [ -d "$BAK_BUNDLE" ]; then\n'
         '    mv "$BAK_BUNDLE" "$APP_BUNDLE"\n'
         "  fi\n"
+        f"{restore_final_block}"
         "fi\n"
         'rm -rf "$TMP_DIR"\n'
         'rm -f "$0"\n'
@@ -621,7 +667,7 @@ def launch_in_place_update(
         except OSError:
             pass
         parent_pid = os.getppid() if (pid is None and getattr(sys, "frozen", False)) else None
-        script_path = Path(tempfile.gettempdir()) / f"sdorg_update_{current_pid}.bat"
+        script_path = Path(tempfile.gettempdir()) / f"sd-offload_update_{current_pid}.bat"
         script_text = build_windows_updater_script(
             pid=current_pid,
             downloaded_exe=downloaded_file.resolve(),
@@ -646,7 +692,7 @@ def launch_in_place_update(
         app_bundle = find_macos_app_bundle(Path(sys.executable))
         if app_bundle is None:
             raise RuntimeError("找不到目前執行中的 .app 套件位置。")
-        script_path = Path(tempfile.gettempdir()) / f"sdorg_update_{current_pid}.sh"
+        script_path = Path(tempfile.gettempdir()) / f"sd-offload_update_{current_pid}.sh"
         script_text = build_macos_updater_script(
             pid=current_pid,
             downloaded_zip=downloaded_file.resolve(),
@@ -654,6 +700,7 @@ def launch_in_place_update(
             temp_dir=temp_dir,
             create_shortcut=create_shortcut,
             auto_relaunch=auto_relaunch,
+            final_app_bundle=resolve_macos_final_app(app_bundle),
         )
         script_path.write_text(script_text, encoding="utf-8")
         os.chmod(script_path, 0o700)

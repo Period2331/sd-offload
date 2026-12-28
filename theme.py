@@ -192,9 +192,9 @@ def _make_checkbox_image(
 
 def _ensure_dark_checkbutton_element(root: tk.Misc, style: ttk.Style) -> None:
     """Register a custom image-based ✓ checkbox element for the clam dark theme."""
-    element_name = "SDDark.Checkbutton.indicator"
-    if not hasattr(root, "_sdorg_chk_images"):
-        root._sdorg_chk_images = {
+    element_name = "SDOffloadDark.Checkbutton.indicator"
+    if not hasattr(root, "_sd_offload_chk_images"):
+        root._sd_offload_chk_images = {
             "unchecked": _make_checkbox_image(root, fill="#2B2B2B", border="#7A7A7A"),
             "unchecked_hover": _make_checkbox_image(root, fill="#353535", border="#A8A8A8"),
             "unchecked_disabled": _make_checkbox_image(root, fill="#252525", border="#4A4A4A"),
@@ -202,7 +202,7 @@ def _ensure_dark_checkbutton_element(root: tk.Misc, style: ttk.Style) -> None:
             "checked_hover": _make_checkbox_image(root, fill="#60A5FA", border="#60A5FA", check_color="#FFFFFF"),
             "checked_disabled": _make_checkbox_image(root, fill="#3A4B63", border="#3A4B63", check_color="#B0B0B0"),
         }
-    imgs = root._sdorg_chk_images
+    imgs = root._sd_offload_chk_images
     if element_name not in style.element_names():
         try:
             style.element_create(

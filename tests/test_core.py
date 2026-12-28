@@ -297,7 +297,7 @@ class TestOrganizer(unittest.TestCase):
         res = copy_media_files(scan.files, self.dest_root, cancel_event=cancel)
         self.assertTrue(res.cancelled)
         self.assertEqual(res.copied, 0)
-        tmp_files = list(self.dest_root.rglob("*.sdorg_tmp"))
+        tmp_files = list(self.dest_root.rglob("*.sd-offload_tmp"))
         self.assertEqual(tmp_files, [])
 
     def test_format_bytes(self) -> None:
@@ -742,12 +742,12 @@ class TestUpdater(unittest.TestCase):
             "html_url": "https://github.com/example/repo/releases/tag/v2.0.0",
             "assets": [
                 {
-                    "name": "SDCardOrganizer-v2.0.0-windows-x64.exe",
+                    "name": "SDOffload-v2.0.0-windows-x64.exe",
                     "browser_download_url": "https://example.com/win.exe",
                     "size": 100,
                 },
                 {
-                    "name": "SDCardOrganizer-v2.0.0-macos.zip",
+                    "name": "SDOffload-v2.0.0-macos.zip",
                     "browser_download_url": "https://example.com/mac.zip",
                     "size": 200,
                 },
@@ -866,6 +866,7 @@ class TestUpdater(unittest.TestCase):
             build_macos_updater_script,
             build_windows_updater_script,
             find_macos_app_bundle,
+            resolve_macos_final_app,
             resolve_windows_final_exe,
         )
 
@@ -886,21 +887,29 @@ class TestUpdater(unittest.TestCase):
                 self.assertNotIn(k, cleaned)
             self.assertEqual(cleaned.get("SAFE_KEEP"), "yes")
 
-        demo_install = Path("/tmp/SDCardOrganizer")
+        demo_install = Path("/tmp/SDOffload")
         self.assertEqual(
             resolve_windows_final_exe(
-                Path("/tmp/Downloads/SDCardOrganizer-v1.4.0-windows-x64.exe"),
+                Path("/tmp/Downloads/SDOffload-v1.5.0-windows-x64.exe"),
                 install_dir=demo_install,
             ),
-            demo_install / "SDCardOrganizer.exe",
+            demo_install / "SDOffload.exe",
+        )
+        self.assertEqual(
+            resolve_macos_final_app(Path("/Applications/SDCardOrganizer.app")),
+            Path("/Applications/SDOffload.app"),
+        )
+        self.assertEqual(
+            resolve_macos_final_app(Path("/Applications/SDOffload.app")),
+            Path("/Applications/SDOffload.app"),
         )
 
         win_script = build_windows_updater_script(
             pid=1234,
             downloaded_exe=Path(r"C:\Temp\new.exe"),
-            target_exe=Path(r"C:\Apps\SDCardOrganizer-v1.3.0-windows-x64.exe"),
-            temp_dir=Path(r"C:\Temp\sdorg"),
-            final_exe=Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer\SDCardOrganizer.exe"),
+            target_exe=Path(r"C:\Apps\SDOffload-v1.5.0-windows-x64.exe"),
+            temp_dir=Path(r"C:\Temp\sd-offload"),
+            final_exe=Path(r"C:\Users\demo\AppData\Local\SDOffload\SDOffload.exe"),
             parent_pid=999,
             create_shortcut=True,
             auto_relaunch=True,
@@ -916,15 +925,15 @@ class TestUpdater(unittest.TestCase):
         self.assertIn("WScript.Shell", win_script)
         self.assertIn("GetFolderPath('Programs')", win_script)
         self.assertIn("GetFolderPath('Desktop')", win_script)
-        self.assertIn("SDCardOrganizer.exe", win_script)
+        self.assertIn("SDOffload.exe", win_script)
         self.assertIn('start "" /D "%FINAL_DIR%" "%FINAL_EXE%" --restarted', win_script)
 
         win_no_sc = build_windows_updater_script(
             pid=1234,
             downloaded_exe=Path(r"C:\Temp\new.exe"),
-            target_exe=Path(r"C:\Apps\SDCardOrganizer.exe"),
-            temp_dir=Path(r"C:\Temp\sdorg"),
-            final_exe=Path(r"C:\Users\demo\AppData\Local\SDCardOrganizer\SDCardOrganizer.exe"),
+            target_exe=Path(r"C:\Apps\SDOffload.exe"),
+            temp_dir=Path(r"C:\Temp\sd-offload"),
+            final_exe=Path(r"C:\Users\demo\AppData\Local\SDOffload\SDOffload.exe"),
             create_shortcut=False,
             auto_relaunch=False,
         )
@@ -935,9 +944,9 @@ class TestUpdater(unittest.TestCase):
 
         mac_script = build_macos_updater_script(
             pid=5678,
-            downloaded_zip=Path("/tmp/sdorg/new.zip"),
-            app_bundle=Path("/Applications/SDCardOrganizer.app"),
-            temp_dir=Path("/tmp/sdorg"),
+            downloaded_zip=Path("/tmp/sd-offload/new.zip"),
+            app_bundle=Path("/Applications/SDOffload.app"),
+            temp_dir=Path("/tmp/sd-offload"),
             create_shortcut=True,
             auto_relaunch=True,
         )
@@ -945,24 +954,38 @@ class TestUpdater(unittest.TestCase):
         self.assertIn("ditto -x -k", mac_script)
         self.assertIn(".bak", mac_script)
         self.assertIn('rm -rf "$BAK_BUNDLE"', mac_script)
-        self.assertIn('ln -sfn "$APP_BUNDLE" "$DESKTOP_LINK"', mac_script)
-        self.assertIn('open -n "$APP_BUNDLE" --args --restarted', mac_script)
+        self.assertIn('ln -sfn "$FINAL_APP" "$DESKTOP_LINK"', mac_script)
+        self.assertIn('open -n "$FINAL_APP" --args --restarted', mac_script)
         self.assertIn("xattr -cr", mac_script)
+
+        legacy_app_p = Path("/Applications/SDCardOrganizer.app")
+        final_app_p = Path("/Applications/SDOffload.app")
+        mac_legacy_script = build_macos_updater_script(
+            pid=5678,
+            downloaded_zip=Path("/tmp/sd-offload/new.zip"),
+            app_bundle=legacy_app_p,
+            temp_dir=Path("/tmp/sd-offload"),
+            create_shortcut=True,
+            auto_relaunch=True,
+        )
+        self.assertIn(f"APP_BUNDLE='{legacy_app_p}'", mac_legacy_script)
+        self.assertIn(f"FINAL_APP='{final_app_p}'", mac_legacy_script)
+        self.assertIn('rm -f "$OLD_DESKTOP_LINK"', mac_legacy_script)
 
         mac_no_sc = build_macos_updater_script(
             pid=5678,
-            downloaded_zip=Path("/tmp/sdorg/new.zip"),
-            app_bundle=Path("/Applications/SDCardOrganizer.app"),
-            temp_dir=Path("/tmp/sdorg"),
+            downloaded_zip=Path("/tmp/sd-offload/new.zip"),
+            app_bundle=Path("/Applications/SDOffload.app"),
+            temp_dir=Path("/tmp/sd-offload"),
             create_shortcut=False,
             auto_relaunch=False,
         )
         self.assertNotIn("DESKTOP_LINK", mac_no_sc)
         self.assertNotIn("open -n", mac_no_sc)
 
-        found = find_macos_app_bundle(Path("/Applications/SDCardOrganizer.app/Contents/MacOS/SDCardOrganizer"))
+        found = find_macos_app_bundle(Path("/Applications/SDOffload.app/Contents/MacOS/SDOffload"))
         self.assertIsNotNone(found)
-        self.assertEqual(found.name, "SDCardOrganizer.app")
+        self.assertEqual(found.name, "SDOffload.app")
 
     def test_cleanup_old_update_files_and_desktop_shortcut(self) -> None:
         from config import create_desktop_shortcut, create_start_menu_shortcut, get_desktop_dir
@@ -979,24 +1002,27 @@ class TestUpdater(unittest.TestCase):
             desk_dir.mkdir()
             prog_dir.mkdir()
 
-            cur_exe = app_dir / "SDCardOrganizer.exe"
+            cur_exe = app_dir / "SDOffload.exe"
             cur_exe.write_bytes(b"MZcurrent")
-            old1 = app_dir / "SDCardOrganizer.exe.old"
+            old1 = app_dir / "SDOffload.exe.old"
             old1.write_bytes(b"MZold1")
-            old2 = app_dir / "SDCardOrganizer-v1.3.0-windows-x64.exe.old"
+            old2 = app_dir / "SDCardOrganizer.exe.old"
             old2.write_bytes(b"MZold2")
+            old3 = app_dir / "SDCardOrganizer-v1.3.0-windows-x64.exe.old"
+            old3.write_bytes(b"MZold3")
             cfg_file = app_dir / "config.json"
             cfg_file.write_text('{"date_folder_format": "YYYY.M.D"}', encoding="utf-8")
 
-            final_exe = install_dir / "SDCardOrganizer.exe"
+            final_exe = install_dir / "SDOffload.exe"
             self.assertTrue(migrate_windows_config_if_needed(cur_exe, final_exe))
             self.assertTrue((install_dir / "config.json").exists())
             self.assertIn("YYYY.M.D", (install_dir / "config.json").read_text(encoding="utf-8"))
 
             removed = cleanup_old_update_files(executable_path=cur_exe)
-            self.assertEqual(removed, 2)
+            self.assertEqual(removed, 3)
             self.assertFalse(old1.exists())
             self.assertFalse(old2.exists())
+            self.assertFalse(old3.exists())
             self.assertTrue(cur_exe.exists())
             self.assertTrue(cfg_file.exists())
 

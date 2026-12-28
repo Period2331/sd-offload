@@ -236,7 +236,7 @@ if sys.platform == "win32":
             self._hicon: wintypes.HICON | None = None
             self._owns_icon = False
             self._wndproc_ref: WNDPROC | None = None
-            self._class_name = f"SDCardOrganizerTray_{id(self)}"
+            self._class_name = f"SDOffloadTray_{id(self)}"
             self._hinstance = _kernel32.GetModuleHandleW(None)
             self._ready = threading.Event()
             self._thread: threading.Thread | None = None
@@ -392,7 +392,7 @@ if sys.platform == "win32":
             hwnd = _user32.CreateWindowExW(
                 0,
                 self._class_name,
-                "SDCardOrganizerHiddenWindow",
+                "SDOffloadHiddenWindow",
                 0,
                 0,
                 0,
