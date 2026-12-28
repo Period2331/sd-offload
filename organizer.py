@@ -359,10 +359,9 @@ def scan_source(
             file_path = Path(dirpath) / filename
             try:
                 stat = file_path.stat()
+                dt, source = get_shooting_datetime(file_path)
             except OSError:
                 continue
-
-            dt, source = get_shooting_datetime(file_path)
             date_str = dt.strftime("%Y-%m-%d")
             media = MediaFile(
                 source_path=file_path,
@@ -564,7 +563,15 @@ def copy_media_files(
                     pass
                 break
 
-            os.utime(tmp_path, (src_stat.st_atime, src_stat.st_mtime))
+            try:
+                os.utime(tmp_path, (src_stat.st_atime, src_stat.st_mtime))
+            except OSError:
+                pass
+            if duplicate_policy == "overwrite" and final_dest.exists():
+                try:
+                    os.chmod(final_dest, 0o666)
+                except OSError:
+                    pass
             os.replace(tmp_path, final_dest)
             tmp_path = None
             result.copied += 1

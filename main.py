@@ -365,8 +365,9 @@ class SDOffloadApp:
                 release=release,
                 icon_path=self.icon_path,
                 palette=self._palette,
-                on_restart_requested=self.quit,
+                on_restart_requested=lambda: self.quit(force=True),
                 on_closed=_on_closed,
+                is_copying_fn=self.has_active_copy,
             )
             return
 
@@ -465,11 +466,40 @@ class SDOffloadApp:
         finally:
             self._shutdown()
 
-    def quit(self) -> None:
+    def has_active_copy(self) -> bool:
+        """Return True if any open ImportDialog is currently copying files."""
+        for dlg in list(self._open_import_dialogs.values()):
+            try:
+                if dlg.winfo_exists() and dlg._phase == "copying":
+                    return True
+            except tk.TclError:
+                continue
+        return False
+
+    def quit(self, force: bool = False) -> None:
         if self._quitting:
             return
+        if not force and self.has_active_copy():
+            if not messagebox.askyesno(
+                "正在匯入檔案",
+                "目前有檔案正在複製中，確定要取消並結束程式嗎？",
+                parent=self.root,
+            ):
+                return
         self._quitting = True
+        deadline = time.monotonic() + 2.0
         for dlg in list(self._open_import_dialogs.values()):
+            try:
+                if dlg.winfo_exists():
+                    dlg._cancel_event.set()
+            except Exception:
+                pass
+        for dlg in list(self._open_import_dialogs.values()):
+            worker = getattr(dlg, "_worker", None)
+            if worker is not None and worker.is_alive():
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining > 0:
+                    worker.join(timeout=remaining)
             try:
                 if dlg.winfo_exists():
                     dlg.destroy()
@@ -517,9 +547,14 @@ def main() -> int:
     if not is_primary:
         temp_root = tk.Tk()
         temp_root.withdraw()
+        already_msg = (
+            "程式已經在背景執行中，請查看右下角系統匣圖示。"
+            if sys.platform == "win32"
+            else "程式已經在執行中。"
+        )
         messagebox.showinfo(
             "SD 卡自動分類小工具",
-            "程式已經在背景執行中，請查看右下角系統匣圖示。",
+            already_msg,
         )
         temp_root.destroy()
         _release_single_instance_lock(lock_handle)

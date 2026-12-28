@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -50,6 +51,8 @@ from updater import (
     launch_in_place_update,
 )
 from theme import (
+    DARK_PALETTE,
+    LIGHT_PALETTE,
     ThemePalette,
     apply_ttk_theme,
     apply_windows_titlebar_theme,
@@ -190,6 +193,14 @@ def _is_subpath(child: Path, parent: Path) -> bool:
         return True
     except (ValueError, OSError):
         return False
+
+
+def _clean_dir_input(raw: str) -> str:
+    """Trim whitespace and matching outer quotes (e.g. Windows 11 'Copy as path')."""
+    text = (raw or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+        text = text[1:-1].strip()
+    return text
 
 
 class _RenameFolderDialog(tk.Toplevel):
@@ -528,7 +539,7 @@ class ImportDialog(tk.Toplevel):
         if not self._destroyed:
             try:
                 self.after(0, callback)
-            except tk.TclError:
+            except (tk.TclError, RuntimeError):
                 pass
 
     def _start_scan(self) -> None:
@@ -754,7 +765,7 @@ class ImportDialog(tk.Toplevel):
         self._refresh_confirm_state()
 
     def _browse_target(self) -> None:
-        initial = self.target_var.get().strip()
+        initial = _clean_dir_input(self.target_var.get())
         if not initial or not Path(initial).exists():
             initial = str(Path.home() / "Pictures")
         chosen = filedialog.askdirectory(
@@ -768,7 +779,7 @@ class ImportDialog(tk.Toplevel):
     def _refresh_confirm_state(self) -> None:
         if self._phase != "confirm":
             return
-        target_str = self.target_var.get().strip()
+        target_str = _clean_dir_input(self.target_var.get())
         target_path = Path(target_str) if target_str else None
         has_files = self._scan_result is not None and len(self._scan_result.files) > 0
 
@@ -869,7 +880,7 @@ class ImportDialog(tk.Toplevel):
         if self._phase != "confirm" or not self._scan_result or not self._scan_result.files:
             return
 
-        target_str = self.target_var.get().strip()
+        target_str = _clean_dir_input(self.target_var.get())
         if not target_str:
             messagebox.showwarning("請選擇位置", "請先選擇新建日期資料夾要放置的目標位置。", parent=self)
             return
@@ -1251,7 +1262,7 @@ class SettingsDialog(tk.Toplevel):
             messagebox.showerror("建立失敗", f"無法建立桌面捷徑：\n{exc}", parent=self)
 
     def _browse_dir(self) -> None:
-        initial = self.target_var.get().strip()
+        initial = _clean_dir_input(self.target_var.get())
         if not initial or not Path(initial).exists():
             initial = str(Path.home() / "Pictures")
         chosen = filedialog.askdirectory(parent=self, title="選擇預設目標資料夾", initialdir=initial)
@@ -1268,7 +1279,7 @@ class SettingsDialog(tk.Toplevel):
             messagebox.showwarning("副檔名不可為空", "請至少輸入一個副檔名（例如 .jpg）。", parent=self)
             return
 
-        self.config_obj.default_target_dir = self.target_var.get().strip()
+        self.config_obj.default_target_dir = _clean_dir_input(self.target_var.get())
         self.config_obj.require_dcim = bool(self.require_dcim_var.get())
         self.config_obj.auto_check_updates = bool(self.auto_update_var.get())
         self.config_obj.duplicate_policy = LABEL_TO_POLICY.get(
@@ -1314,12 +1325,14 @@ class UpdateDialog(tk.Toplevel):
         palette: ThemePalette | None = None,
         on_restart_requested: Callable[[], None] | None = None,
         on_closed: Callable[[], None] | None = None,
+        is_copying_fn: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(master)
         self.release = release
         self._palette = palette or configure_ttk_styles(master)
         self._on_restart_requested = on_restart_requested
         self._on_closed = on_closed
+        self._is_copying_fn = is_copying_fn
 
         self._downloading = False
         self._cancel_event = threading.Event()
@@ -1451,11 +1464,18 @@ class UpdateDialog(tk.Toplevel):
         if not self._destroyed:
             try:
                 self.after(0, callback)
-            except tk.TclError:
+            except (tk.TclError, RuntimeError):
                 pass
 
     def _start_download(self) -> None:
         if self._downloading:
+            return
+        if self._is_copying_fn and self._is_copying_fn():
+            messagebox.showwarning(
+                "正在匯入檔案",
+                "目前有 SD 卡檔案正在複製中，請等待匯入完成或先取消後再進行更新。",
+                parent=self,
+            )
             return
         self._downloading = True
         self._cancel_event.clear()
@@ -1492,8 +1512,10 @@ class UpdateDialog(tk.Toplevel):
                 )
                 self._safe_after(lambda p=downloaded_path: self._on_download_ready(p))
             except InterruptedError:
+                shutil.rmtree(temp_dir, ignore_errors=True)
                 self._safe_after(self._on_download_cancelled)
             except Exception as exc:
+                shutil.rmtree(temp_dir, ignore_errors=True)
                 logger.exception("Update download failed")
                 self._safe_after(lambda e=exc: self._on_download_error(str(e)))
 
@@ -1501,6 +1523,20 @@ class UpdateDialog(tk.Toplevel):
 
     def _on_download_ready(self, downloaded_path: Path) -> None:
         if self._destroyed:
+            shutil.rmtree(downloaded_path.parent, ignore_errors=True)
+            return
+        if self._is_copying_fn and self._is_copying_fn():
+            shutil.rmtree(downloaded_path.parent, ignore_errors=True)
+            self._downloading = False
+            self.update_btn.configure(state="normal")
+            self.shortcut_chk.configure(state="normal")
+            self.relaunch_chk.configure(state="normal")
+            self.later_btn.configure(text="稍後再說")
+            messagebox.showwarning(
+                "正在匯入檔案",
+                "目前有 SD 卡檔案正在複製中，請等待匯入完成或先取消後再進行更新。",
+                parent=self,
+            )
             return
         self._downloading = False
         self.progress.configure(value=100)
@@ -1517,6 +1553,7 @@ class UpdateDialog(tk.Toplevel):
                 auto_relaunch=auto_relaunch,
             )
         except Exception as exc:
+            shutil.rmtree(downloaded_path.parent, ignore_errors=True)
             logger.exception("Failed launching in-place updater")
             self._on_download_error(f"無法啟動更新程序：{exc}")
             return

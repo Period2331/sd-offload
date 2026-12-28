@@ -1076,6 +1076,64 @@ class TestUpdater(unittest.TestCase):
             self.assertTrue((prog_dir / "SD 卡自動分類小工具.lnk").exists())
             self.assertTrue((desk_dir / "SD 卡自動分類小工具.lnk").exists())
 
+            # Also verify same-path in-place update (SDOffload.exe -> SDOffload.exe) and Shell icon refresh
+            self.assertIn("SHChangeNotify", script_text)
+            same_dir = root / "same_inplace"
+            same_dl = root / "sd-offload_update_same"
+            same_dir.mkdir(parents=True)
+            same_dl.mkdir(parents=True)
+            same_exe = same_dir / "SDOffload.exe"
+            same_exe.write_bytes(b"MZ_OLD_152")
+            same_new = same_dl / "SDOffload-v1.5.3-windows-x64.exe"
+            same_new.write_bytes(b"MZ_NEW_153")
+
+            dummy2 = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(0.4)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            script2 = root / "sd-offload_update_same.ps1"
+            script2.write_text(
+                build_windows_updater_script(
+                    pid=dummy2.pid,
+                    downloaded_exe=same_new,
+                    target_exe=same_exe,
+                    temp_dir=same_dl,
+                    final_exe=same_exe,
+                    create_shortcut=False,
+                    auto_relaunch=False,
+                    programs_dir=prog_dir,
+                    desktop_dir=desk_dir,
+                ),
+                encoding="utf-8-sig",
+            )
+            proc2 = subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script2),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=WINDOWS_UPDATER_CREATION_FLAGS,
+                close_fds=True,
+                env=_clean_subprocess_env(),
+            )
+            dummy2.wait(timeout=10)
+            self.assertEqual(proc2.wait(timeout=25), 0)
+            self.assertEqual(same_exe.read_bytes(), b"MZ_NEW_153")
+            self.assertFalse(same_exe.with_name("SDOffload.exe.old").exists())
+            self.assertFalse(same_dl.exists())
+            self.assertFalse(script2.exists())
+
     def test_cleanup_old_update_files_and_desktop_shortcut(self) -> None:
         from config import create_desktop_shortcut, create_start_menu_shortcut, get_desktop_dir
         from updater import cleanup_old_update_files, migrate_windows_config_if_needed
@@ -1154,6 +1212,75 @@ class TestUpdater(unittest.TestCase):
             dlg._on_close_requested()
         finally:
             root.destroy()
+
+    def test_audit_bugfixes(self) -> None:
+        import stat
+        import tkinter as tk
+        from unittest import mock
+
+        import ui
+        from updater import ReleaseInfo
+
+        # 1. _clean_dir_input handles Windows 11 'Copy as path' quotes
+        self.assertEqual(ui._clean_dir_input('  "F:\\照片"  '), r"F:\照片")
+        self.assertEqual(ui._clean_dir_input("'/Users/demo/Photos'"), "/Users/demo/Photos")
+        self.assertEqual(ui._clean_dir_input(""), "")
+
+        # 2. MacControlPanel works with palette=None (DARK_PALETTE/LIGHT_PALETTE imported)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            noop = lambda: None
+            panel = ui.MacControlPanel(
+                root,
+                version="v1.5.2",
+                target_dir="",
+                paused=False,
+                palette=None,
+                on_manual_scan=noop,
+                on_open_last_target=noop,
+                on_toggle_pause=noop,
+                on_open_settings=noop,
+                on_check_update=noop,
+                on_open_log=noop,
+                on_quit=noop,
+            )
+            panel.destroy()
+
+            # 3. UpdateDialog blocks download while active copy is in progress
+            rel = ReleaseInfo(
+                tag_name="v2.0.0",
+                title="v2.0.0",
+                notes="notes",
+                html_url="https://example.com",
+                asset_name="app.exe",
+                asset_url="https://example.com/app.exe",
+                asset_size=1024,
+            )
+            upd = ui.UpdateDialog(root, rel, is_copying_fn=lambda: True)
+            with mock.patch.object(ui.messagebox, "showwarning") as m_warn:
+                upd._start_download()
+                self.assertTrue(m_warn.called)
+                self.assertFalse(upd._downloading)
+            upd._on_close_requested()
+        finally:
+            root.destroy()
+
+        # 4. Overwrite succeeds on read-only destination & ignores os.utime PermissionError
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            src = tdir / "IMG_RO.JPG"
+            src.write_bytes(b"NEWDATA")
+            dest_root = tdir / "dest"
+            dest_jpg = dest_root / "2026-01-03" / "jpg" / "IMG_RO.JPG"
+            dest_jpg.parent.mkdir(parents=True)
+            dest_jpg.write_bytes(b"OLDDATA")
+            os.chmod(dest_jpg, stat.S_IREAD)
+            mf = MediaFile(src, 7, "2026-01-03", "exif")
+            with mock.patch("organizer.os.utime", side_effect=PermissionError("no utime")):
+                res = copy_media_files([mf], dest_root, duplicate_policy="overwrite")
+            self.assertEqual((res.copied, res.failed), (1, 0))
+            self.assertEqual(dest_jpg.read_bytes(), b"NEWDATA")
 
 
 if __name__ == "__main__":

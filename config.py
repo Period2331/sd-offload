@@ -59,7 +59,7 @@ VALID_DATE_FORMATS: tuple[str, ...] = (
 
 APP_NAME_EN = "SDOffload"
 APP_SLUG = "sd-offload"
-APP_VERSION = "v1.5.2"
+APP_VERSION = "v1.5.3"
 GITHUB_REPO = "Period2331/sd-offload"
 
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -378,6 +378,24 @@ def _resolve_windows_shortcut_target(target: Path | None = None) -> tuple[Path, 
     return target_path, f'"{script}"', script.parent, icon_loc
 
 
+def _notify_windows_shell_shortcut_updated(lnk_path: Path) -> None:
+    """Ask Windows Explorer to refresh the icon cache for an updated shortcut."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        shell32 = ctypes.windll.shell32
+        SHCNE_UPDATEITEM = 0x00002000
+        SHCNE_ASSOCCHANGED = 0x08000000
+        SHCNF_PATHW = 0x0005
+        SHCNF_IDLIST = 0x0000
+        shell32.SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, str(lnk_path), None)
+        shell32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None)
+    except Exception:
+        pass
+
+
 def _create_windows_lnk(
     lnk_path: Path,
     target_path: Path,
@@ -420,6 +438,7 @@ def _create_windows_lnk(
             detail = (proc.stderr or proc.stdout or "").strip()
             raise OSError(f"無法建立捷徑：{detail or 'PowerShell 執行失敗'}")
         os.replace(tmp_lnk, lnk_path)
+        _notify_windows_shell_shortcut_updated(lnk_path)
     finally:
         if tmp_lnk.exists():
             try:
